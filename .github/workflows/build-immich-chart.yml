@@ -3,14 +3,12 @@ name: build-immich-chart
 # Helm 4.3.3 refuses the external $ref in the upstream immich chart's values.schema.json
 # (immich-app/immich-charts#428, GHSA-93vf-7wpc-3qjq). This publishes the same chart, with
 # that schema bundled from its own package, to oci://ghcr.io/spyrospsarras/charts. The
-# version is the one in 2-k3s/39.immich/kustomization.yaml. A published version is never
-# overwritten. See 2-k3s/39.immich/README.md.
+# version is the one in chart-version. A published version is never overwritten. After a new
+# version is published, SpyrosPsarras/epaflix moves 2-k3s/39.immich/kustomization.yaml to it.
 on:
   push:
     branches: [main]
-    paths: ['2-k3s/39.immich/chart/**', '2-k3s/39.immich/kustomization.yaml', '.github/workflows/build-immich-chart.yml']
   pull_request:
-    paths: ['2-k3s/39.immich/chart/**', '2-k3s/39.immich/kustomization.yaml', '.github/workflows/build-immich-chart.yml']
   workflow_dispatch:
 
 permissions:
@@ -36,23 +34,32 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install helm
-        run: bash .github/scripts/install-ci-tools.sh helm
+        run: |
+          set -euo pipefail
+          tgz="helm-v${HELM_VERSION}-linux-amd64.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 5 -O "https://get.helm.sh/${tgz}" -O "https://get.helm.sh/${tgz}.sha256sum"
+          sha256sum -c "${tgz}.sha256sum"
+          tar -xzf "$tgz" linux-amd64/helm
+          sudo install -m 0755 linux-amd64/helm /usr/local/bin/helm
+          helm version --short
 
       - name: Test the bundling script
-        run: python3 2-k3s/39.immich/chart/bundle_schema.test.py
+        run: python3 bundle_schema.test.py
 
       - name: Build the bundled chart
         id: build
         run: |
           set -euo pipefail
-          version=$(sed -n 's/^    version: "\([^"]*\)"$/\1/p' 2-k3s/39.immich/kustomization.yaml)
+          version=$(grep -v '^#' chart-version)
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::expected one immich chart version, got '$version'"; exit 1; }
           echo "version=$version" >>"$GITHUB_OUTPUT"
           mkdir build
           helm pull oci://ghcr.io/immich-app/immich-charts/immich --version "$version" --untar -d build
-          python3 2-k3s/39.immich/chart/bundle_schema.py build/immich
-          # This Helm validates the bundled schema against our values, without network access to the schema.
-          helm template immich build/immich --namespace immich -f 2-k3s/39.immich/values.yaml >/dev/null
+          python3 bundle_schema.py build/immich
+          # This Helm validates the bundled schema against a copy of the deployed values, without network access to
+          # the schema. The GitOps repo renders against its real values.yaml again before it moves to a new version.
+          helm template immich build/immich --namespace immich -f fixtures/values.yaml >/dev/null
           helm package build/immich -d build
 
       - name: Publish once per version

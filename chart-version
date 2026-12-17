@@ -1,0 +1,2 @@
+# renovate: datasource=docker depName=ghcr.io/immich-app/immich-charts/immich
+0.13.4
